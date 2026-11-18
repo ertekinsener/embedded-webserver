@@ -164,15 +164,17 @@ Tailwind, content-hashed asset names (cached for a year; `index.html` is
 `WEBSERVER_WEB_RESOURCES` X-macro list. Rebuilding the firmware rebuilds the
 UI when a source changes; no reconfigure needed.
 
-Requirements: `flatc`, `node` (>= 20) and `npm` on `PATH`. The first build
-runs `npm ci` in `web/` (network access once); the tools are build-time only
-and do not end up in the firmware.
+Requirements: `flatc`, `node` (>= 20) and `npm`, given by their paths:
+`FLATC_EXECUTABLE`, `NODE_EXECUTABLE`, `NPM_EXECUTABLE` (CMake cache
+variables, or environment variables of the same name; `PATH` is not
+searched). The first build runs `npm ci` in `web/` (network access once);
+the tools are build-time only and do not end up in the firmware.
 
 ## Building and testing on the PC
 
 ```bash
 git submodule update --init --recursive
-cmake -S . -B build -G Ninja
+cmake -S . -B build -G Ninja -DFLATC_EXECUTABLE=<flatc> -DNODE_EXECUTABLE=<node> -DNPM_EXECUTABLE=<npm>
 cmake --build build
 ctest --test-dir build --output-on-failure
 build/host/webserver_host 8080      # http://localhost:8080, admin/admin

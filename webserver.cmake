@@ -10,8 +10,10 @@
 # target must also link the logger front end, embedded_core::logging
 # (embedded-core).
 #
-# Needs flatc, node and npm on PATH. The first build runs `npm ci` in web/
-# (needs network access once).
+# Needs flatc, node and npm, given as paths (cache variables, or the
+# environment variable of the same name): FLATC_EXECUTABLE, NODE_EXECUTABLE,
+# NPM_EXECUTABLE. PATH is not searched. The first build runs `npm ci` in web/
+# (needs network access once, for the web UI's build tools).
 #
 # WEBSERVER_FLATBUFFERS_DIR: FlatBuffers source tree (C++ headers and the
 # TypeScript runtime), by default the external/flatbuffers submodule.
@@ -22,6 +24,17 @@
 # once per build directory).
 
 set(WEBSERVER_DIR "${CMAKE_CURRENT_LIST_DIR}")
+
+# A tool of the build, by its path: <variable> <what it is>.
+function(_webserver_require_tool variable description)
+  if(NOT DEFINED CACHE{${variable}})
+    set(${variable} "$ENV{${variable}}" CACHE FILEPATH "${description}")
+  endif()
+  if("${${variable}}" STREQUAL "" OR NOT EXISTS "${${variable}}")
+    message(FATAL_ERROR "webserver: set ${variable} to the path of ${description} "
+      "(now '${${variable}}')")
+  endif()
+endfunction()
 set(WEBSERVER_FLATBUFFERS_DIR "${WEBSERVER_DIR}/external/flatbuffers"
     CACHE PATH "FlatBuffers source tree used by the web server")
 
@@ -56,7 +69,7 @@ file(GLOB webserver_schemas CONFIGURE_DEPENDS "${WEBSERVER_DIR}/schema/*.fbs")
 
 # C++ headers for the schemas, at build time.
 function(_webserver_generate_flatbuffers out_dir out_headers)
-  find_program(FLATC_EXECUTABLE flatc REQUIRED)
+  _webserver_require_tool(FLATC_EXECUTABLE "flatc (FlatBuffers compiler)")
   set(headers)
   foreach(schema IN LISTS webserver_schemas)
     get_filename_component(name "${schema}" NAME_WE)
@@ -76,7 +89,7 @@ endfunction()
 
 # The PBKDF2 key of the password, at configure time.
 function(_webserver_generate_credentials out_dir out_source)
-  find_program(NODE_EXECUTABLE node REQUIRED)
+  _webserver_require_tool(NODE_EXECUTABLE "node (Node.js)")
   if(NOT WEBSERVER_PASSWORD_SALT MATCHES "^[0-9a-f]+$")
     message(FATAL_ERROR "WEBSERVER_PASSWORD_SALT must be hex digits")
   endif()
@@ -104,13 +117,15 @@ endfunction()
 
 # The web UI as C++ byte arrays, at build time.
 function(_webserver_build_web_ui out_dir out_sources)
-  find_program(NODE_EXECUTABLE node REQUIRED)
-  find_program(NPM_EXECUTABLE npm REQUIRED)
-  find_program(FLATC_EXECUTABLE flatc REQUIRED)
+  _webserver_require_tool(NODE_EXECUTABLE "node (Node.js)")
+  _webserver_require_tool(NPM_EXECUTABLE "npm")
+  _webserver_require_tool(FLATC_EXECUTABLE "flatc (FlatBuffers compiler)")
   set(web_dir "${WEBSERVER_DIR}/web")
   # Stamp in the build directory: several build directories share
   # web/node_modules, and each reinstalls only when the lock file changes.
   set(npm_stamp "${out_dir}/npm_ci.stamp")
+  # Make generators do not create the output directory of a command.
+  file(MAKE_DIRECTORY "${out_dir}")
   add_custom_command(
     OUTPUT "${npm_stamp}"
     COMMAND "${NPM_EXECUTABLE}" ci --no-audit --no-fund
