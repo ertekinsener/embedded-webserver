@@ -7,7 +7,7 @@
 #   cmake --build build
 #   ctest --test-dir build --output-on-failure
 cmake_minimum_required(VERSION 3.22)
-project(embedded_webserver LANGUAGES CXX)
+project(embedded_webserver LANGUAGES C CXX)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/webserver.cmake")
 

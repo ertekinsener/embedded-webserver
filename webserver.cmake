@@ -5,7 +5,7 @@
 #   include(<path>/webserver.cmake)
 #
 #   webserver_add(<target>
-#     BACKEND netxduo|posix|zephyr
+#     BACKEND netxduo|posix|zephyr|lwip
 #     API_PATHS <header>              # the application's API path list,
 #     API_PATHS_MACRO <macro>)        # see include/webserver/api_paths.h
 #   webserver_add_flatbuffers(<target> [SCHEMAS <file.fbs>...])
@@ -33,7 +33,7 @@
 include_guard(GLOBAL)
 
 set(WEBSERVER_DIR "${CMAKE_CURRENT_LIST_DIR}")
-set(WEBSERVER_BACKENDS netxduo posix zephyr)
+set(WEBSERVER_BACKENDS netxduo posix zephyr lwip)
 
 # A tool of the build, by its path: <variable> <what it is>.
 function(_webserver_require_tool variable description)
@@ -96,6 +96,10 @@ function(webserver_add target)
     # from the path list and web_resources.h; their linker section here.
     list(APPEND sources "${backend_dir}/zephyr_server.cc")
     zephyr_linker_sources(SECTIONS "${backend_dir}/sections-rom.ld")
+  elseif(arg_BACKEND STREQUAL "lwip")
+    # <target> provides lwIP's headers and lwipopts.h (its lwIP target).
+    list(APPEND sources "${backend_dir}/lwip_server.cc"
+                        "${WEBSERVER_DIR}/source/detail/http_connection.cc")
   elseif(arg_BACKEND STREQUAL "posix")
     list(APPEND sources "${backend_dir}/posix_server.cc"
                         "${WEBSERVER_DIR}/source/detail/http_connection.cc")

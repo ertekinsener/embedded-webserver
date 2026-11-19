@@ -4,3 +4,6 @@
 [submodule "external/embedded-core"]
 	path = external/embedded-core
 	url = ../embedded-core.git
+[submodule "external/lwip"]
+	path = external/lwip
+	url = https://github.com/lwip-tcpip/lwip.git

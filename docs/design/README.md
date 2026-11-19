@@ -1,8 +1,8 @@
 # embedded-webserver: platform-independent library (design)
 
-Status: **agreed**; steps 1-4 of section 6 done (core, auth, flatbuffers,
-resources, stream parser, netxduo, posix and zephyr backends; the
-application moved out), step 5 (lwIP) open. Describes how the library is split
+Status: **agreed**; implemented (section 6, all steps): core, auth, flatbuffers,
+resources, stream parser, netxduo, posix, zephyr and lwip backends; the
+application moved out. Describes how the library is split
 from the application that grew inside it (the STM32 UART/bridge web UI of
 `stm32_webserver`) and how the network stack is hidden behind one interface.
 

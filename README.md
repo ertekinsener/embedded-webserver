@@ -15,7 +15,7 @@ Design and decisions: [docs/design/README.md](docs/design/README.md).
 | `netxduo` | NetX Duo web server addon (ThreadX) | used by the STM32H755 firmware of stm32_webserver |
 | `posix` | BSD sockets, one server thread | PC: UI development, host tests |
 | `zephyr` | Zephyr HTTP server | `test/zephyr` on `native_sim` (curl and the login checked by hand) |
-| `lwip` | lwIP raw/altcp API | planned |
+| `lwip` | lwIP raw/altcp API (NO_SYS or tcpip thread) | host test on lwIP's loopback netif, `LWIP_ALTCP` 0 and 1 |
 
 ## Layout
 
@@ -135,6 +135,8 @@ cmake --build build && ctest --test-dir build --output-on-failure
 
 embedded-core comes from `external/embedded-core`, or from a checkout next to
 this one (`../embedded-core`); `WEBSERVER_EMBEDDED_CORE_DIR` overrides both.
+`webserver_lwip_test0/1` cover the lwip backend (see "lwIP"; lwIP from
+`external/lwip` or `WEBSERVER_LWIP_DIR`, skipped without it).
 `webserver_test` covers SHA-256/HMAC/PBKDF2 vectors, sessions, password
 change, header parsing, routing and embedded files, the path list check, the
 auth API with its password store, the stream parser fed in every split, and
@@ -157,6 +159,24 @@ west build -b native_sim/native/64 test/zephyr -- \
   -DFLATC_EXECUTABLE=<flatc> -DNODE_EXECUTABLE=<node>
 build/zephyr/zephyr.exe     # port 8080 (CONFIG_TEST_HTTP_PORT), host sockets
 ```
+
+## lwIP
+
+`webserver_add(fw BACKEND lwip ...)`; the target brings lwIP's headers and
+its `lwipopts.h` (its lwIP library). The backend uses the altcp API, so it
+works with `LWIP_ALTCP` 0 (plain `tcp_*`) or 1 (then
+`BackendConfig::allocator` can be an `altcp_tls` allocator for HTTPS).
+`Start()`, `Stop()` and the handlers run in lwIP's context: the NO_SYS main
+loop, or the tcpip thread (`tcpip_callback()`, or with `LOCK_TCPIP_CORE()`);
+handlers must not block. Up to `WEBSERVER_LWIP_MAX_CONNECTIONS` (4)
+connections, each with its own request parser (2.5 KiB); keep-alive and
+pipelining; one response is queued at a time (the others wait): its head
+and a dynamic body are copied into lwIP, embedded files are sent in place
+from flash. Idle connections close after `BackendConfig::idle_timeout_s`.
+The test (`test/lwip/`) runs lwIP with NO_SYS on its loopback netif against
+raw TCP clients in the same process: files, a body larger than the send
+buffer, pipelining, three connections at once, errors, the idle timeout,
+too many connections, `Stop()`.
 
 ## Adding a backend
 
