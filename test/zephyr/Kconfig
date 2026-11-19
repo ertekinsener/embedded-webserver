@@ -1,0 +1,7 @@
+mainmenu "embedded-webserver test on Zephyr"
+
+config TEST_HTTP_PORT
+	int "HTTP port"
+	default 80
+
+source "Kconfig.zephyr"

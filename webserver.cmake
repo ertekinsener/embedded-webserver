@@ -5,7 +5,7 @@
 #   include(<path>/webserver.cmake)
 #
 #   webserver_add(<target>
-#     BACKEND netxduo|posix
+#     BACKEND netxduo|posix|zephyr
 #     API_PATHS <header>              # the application's API path list,
 #     API_PATHS_MACRO <macro>)        # see include/webserver/api_paths.h
 #   webserver_add_flatbuffers(<target> [SCHEMAS <file.fbs>...])
@@ -33,7 +33,7 @@
 include_guard(GLOBAL)
 
 set(WEBSERVER_DIR "${CMAKE_CURRENT_LIST_DIR}")
-set(WEBSERVER_BACKENDS netxduo posix)
+set(WEBSERVER_BACKENDS netxduo posix zephyr)
 
 # A tool of the build, by its path: <variable> <what it is>.
 function(_webserver_require_tool variable description)
@@ -91,6 +91,11 @@ function(webserver_add target)
       "${WEBSERVER_DIR}/source/server.cc")
   if(arg_BACKEND STREQUAL "netxduo")
     list(APPEND sources "${backend_dir}/netxduo_server.cc")
+  elseif(arg_BACKEND STREQUAL "zephyr")
+    # The HTTP service and its resources are defined in zephyr_server.cc
+    # from the path list and web_resources.h; their linker section here.
+    list(APPEND sources "${backend_dir}/zephyr_server.cc")
+    zephyr_linker_sources(SECTIONS "${backend_dir}/sections-rom.ld")
   elseif(arg_BACKEND STREQUAL "posix")
     list(APPEND sources "${backend_dir}/posix_server.cc"
                         "${WEBSERVER_DIR}/source/detail/http_connection.cc")
@@ -103,7 +108,7 @@ function(webserver_add target)
   target_include_directories(${target} PUBLIC
     "${WEBSERVER_DIR}/include" "${backend_dir}/include")
   target_compile_features(${target} PUBLIC cxx_std_23)
-  # Only source/api_paths.cc uses them.
+  # source/api_paths.cc (and the zephyr backend) use them.
   target_compile_definitions(${target} PRIVATE
     "WEBSERVER_API_PATHS_HEADER=\"${arg_API_PATHS}\""
     "WEBSERVER_API_PATHS_MACRO=${arg_API_PATHS_MACRO}")

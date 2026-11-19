@@ -14,7 +14,7 @@ Design and decisions: [docs/design/README.md](docs/design/README.md).
 |---|---|---|
 | `netxduo` | NetX Duo web server addon (ThreadX) | used by the STM32H755 firmware of stm32_webserver |
 | `posix` | BSD sockets, one server thread | PC: UI development, host tests |
-| `zephyr` | Zephyr HTTP server | being ported to the new interface |
+| `zephyr` | Zephyr HTTP server | `test/zephyr` on `native_sim` (curl and the login checked by hand) |
 | `lwip` | lwIP raw/altcp API | planned |
 
 ## Layout
@@ -76,7 +76,7 @@ Platform glue, the only code that names the stack (data, no callbacks):
 ```cpp
 webserver::Server server{http, {.ip = &ip, .packet_pool = &http_pool,
                                 .stack = http_stack, .port = 80}};  // netxduo
-webserver::Server server{http, {.port = 8080}};                     // posix
+webserver::Server server{http, {.port = 8080}};                     // posix, zephyr
 if (!server.Start()) { /* ServerError: path list, config, stack */ }
 ```
 
@@ -139,6 +139,24 @@ this one (`../embedded-core`); `WEBSERVER_EMBEDDED_CORE_DIR` overrides both.
 change, header parsing, routing and embedded files, the path list check, the
 auth API with its password store, the stream parser fed in every split, and
 the posix backend end to end over a socket.
+
+## Zephyr
+
+`webserver_add(app BACKEND zephyr ...)` in a Zephyr application: the
+backend defines the HTTP service (`webserver_service`), one dynamic
+resource per path of the API path list and one static resource per
+embedded file, and adds their linker section (`backends/zephyr/sections-rom.ld`);
+the application only calls `Server::Start()`. Zephyr serves the embedded
+files itself (GET only, its own headers: no `Cache-Control`) and answers 404
+for unknown paths. Kconfig: `CONFIG_HTTP_SERVER`,
+`CONFIG_HTTP_SERVER_CAPTURE_HEADERS`, `CONFIG_HTTP_SERVER_MAX_HEADER_LEN=64`
+(checked), see `test/zephyr/prj.conf`. The test application:
+
+```bash
+west build -b native_sim/native/64 test/zephyr -- \
+  -DFLATC_EXECUTABLE=<flatc> -DNODE_EXECUTABLE=<node>
+build/zephyr/zephyr.exe     # port 8080 (CONFIG_TEST_HTTP_PORT), host sockets
+```
 
 ## Adding a backend
 
