@@ -1,0 +1,30 @@
+@startuml request_sequence
+title One API request, NetX Duo backend and stream backends
+
+participant "Browser" as browser
+participant "Network stack\n(NetX web server / lwIP / socket)" as stack
+participant "Backend\n(webserver::Server)" as backend
+participant "Stream parser\n(lwIP, POSIX only)" as parser
+participant "HttpServer" as http
+participant "ApiRouter" as router
+participant "Handler\n(application)" as handler
+
+browser -> stack : POST /api/uart/config\nAuthorization: Bearer ...
+alt NetX Duo / Zephyr
+  stack -> backend : request callback (stack's own types)
+  backend -> backend : copy headers and body\ninto fixed buffers -> HttpRequest
+else lwIP / POSIX
+  stack -> backend : bytes received
+  backend -> parser : Feed(bytes)
+  parser --> backend : complete HttpRequest
+end
+backend -> http : HandleRequest(request, response)
+http -> router : path starts with /api/
+router -> router : find route, check session\n(authorizer of the auth module)
+router -> handler : handler(request, response)
+handler --> router : body built in response.buffer()
+router --> http
+http --> backend
+backend -> stack : status, headers, body\n(chunked to the segment size)
+stack -> browser : 200 OK
+@enduml

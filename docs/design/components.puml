@@ -1,0 +1,61 @@
+@startuml components
+title embedded-webserver: target structure
+
+skinparam componentStyle rectangle
+skinparam packageStyle rectangle
+
+package "Application (e.g. stm32_webserver/web_app)" as app {
+  component "Routes and handlers\n(UART, bridge, system, settings)" as handlers
+  component "Schemas\nuart.fbs, system.fbs, settings.fbs" as schemas
+  component "Web UI build\n(npm, bundler, CSS) -> dist/" as ui
+  component "Platform glue\nBackendConfig, Platform hooks,\nPasswordStore" as glue
+}
+
+package "embedded-webserver" as lib {
+  package "core" {
+    component "HttpServer\nApiRouter, ResourceRegistry" as http
+    component "webserver::Server\n(server.h)" as server
+    component "Platform\nnow_ms, random" as platform
+    component "API path list check" as paths
+  }
+  package "optional modules" {
+    component "auth\nSessionManager, AuthApi,\nauth.fbs, credentials" as auth
+    component "flatbuffers\narena, I/O, schema codegen" as fb
+    component "resources\nwebserver_add_resources()" as res
+    component "web/lib\nTS client, session, login" as webclient
+  }
+  package "backends (one selected in CMake)" {
+    component "netxduo\nNX_WEB_HTTP_SERVER" as b_netx
+    component "zephyr\nHTTP service, generated\nresources" as b_zephyr
+    component "lwip\nraw/altcp" as b_lwip
+    component "posix\nsockets" as b_posix
+    component "stream parser\nHTTP/1.1 on a byte stream" as parser
+  }
+}
+
+handlers --> http : routes
+handlers --> fb
+handlers --> auth
+schemas --> fb : flatc
+ui --> webclient : imports
+ui --> res : dist/
+glue --> server : BackendConfig
+glue --> platform
+glue --> auth : PasswordStore
+
+server --> http
+server --> paths
+server ..> b_netx
+server ..> b_zephyr
+server ..> b_lwip
+server ..> b_posix
+b_lwip --> parser
+b_posix --> parser
+res --> http : WebResources()
+b_zephyr --> res : static resources
+
+note bottom of lib
+  No HAL, LL, CMSIS or driver library: hardware is reached
+  only through the hooks the application fills.
+end note
+@enduml
