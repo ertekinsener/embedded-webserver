@@ -59,6 +59,9 @@ class ApiRouter {
   Authorizer authorizer_;
 };
 
+using Route = ApiRouter::Route;
+using Access = ApiRouter::Access;
+
 // A Handler calling `(object.*kMethod)(request, response)`:
 //
 //   BindHandler<&UartApi::ListPorts>(uart_api)

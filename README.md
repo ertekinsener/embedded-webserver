@@ -1,224 +1,152 @@
-# Web server
+# embedded-webserver
 
-A platform-independent web server for configuring the UART ports of a
-device: an embedded single-page UI, a login, and a FlatBuffers API. The same
-code runs on
+A web server library for embedded systems on several network stacks. The
+application writes its routes, handlers and web UI once; the network stack
+is chosen in CMake and stays out of the application code. No heap, no
+exceptions, no RTTI; handlers are `noexcept`, buffers have compile-time
+sizes. No MCU or driver dependency: what the library needs from the
+platform (time, random numbers, where to keep a changed password) are hooks
+the application fills.
 
-| Platform | Network stack | Application | Adapter |
-|---|---|---|---|
-| STM32H755 CM7, ThreadX | NetX Duo web server addon | `CM7/app/source/app/netxduo_app.cc` | `adapters/netxduo` |
-| Zephyr (`nucleo_h755zi_q/stm32h755xx/m7`, `native_sim`) | Zephyr HTTP server | `zephyr_app/` | `adapters/zephyr` |
-| PC (Linux) | BSD sockets | `host/` (simulated ports, tests) | `adapters/posix` |
+Design and decisions: [docs/design/README.md](docs/design/README.md).
 
-The firmware applications live in the
-[stm32_webserver](https://github.com/ertekinsener/stm32_webserver) project;
-paths below that start with `CM7/`, `zephyr_app/`, `tools/` or `docs/`
-(except `docs/*.puml` here) refer to it.
-
-Diagrams: `docs/webserver_components.puml` (structure),
-`docs/webserver_request_sequence.puml` (login and settings),
-`docs/web_ui_build.puml` (UI build); in stm32_webserver
-`docs/storage/settings_storage.puml` (saved settings).
+| Backend | Stack | Status |
+|---|---|---|
+| `netxduo` | NetX Duo web server addon (ThreadX) | used by the STM32H755 firmware of stm32_webserver |
+| `posix` | BSD sockets, one server thread | PC: UI development, host tests |
+| `zephyr` | Zephyr HTTP server | being ported to the new interface |
+| `lwip` | lwIP raw/altcp API | planned |
 
 ## Layout
 
-```
-embedded-webserver/
-  include/webserver/   core headers (no network stack, no RTOS, no heap)
-  source/              core sources
-  adapters/<stack>/    one adapter per network stack
-  schema/*.fbs         API payloads (C++ and TypeScript are generated)
-  web/                 the UI (TypeScript, Tailwind) and its build scripts
-  host/                PC build: demo server and tests
-  webserver.cmake      webserver_add(<target> ADAPTER netxduo|zephyr|posix)
-  CMakeLists.txt       top-level project: the host/ build
-  external/            flatbuffers, embedded-core (logger front end)
-```
+| Path | What |
+|---|---|
+| `include/webserver/` | core: `http_types.h` (request, response, status), `http_headers.h`, `api_router.h` (`Route`, `Access`, `BindHandler`), `http_server.h` (`HttpServer`: routes + embedded files), `resource_registry.h`, `platform.h`, `api_paths.h` (the application's path list), `server.h` (`webserver::Server`) |
+| `include/webserver/auth/` | auth module: `SessionManager`, `AuthApi`, `PasswordStore`, SHA-256/HMAC/PBKDF2, `BuildCredentials()` |
+| `include/webserver/flatbuffer_io.h` | FlatBuffers request decoding and response building in the response buffer (`FlatBufferArena`, `ResponseBuilder`, `DecodeRequest`) |
+| `include/webserver/detail/` | the HTTP/1.1 stream parser of the lwIP and POSIX backends (not for applications) |
+| `backends/<name>/` | `webserver::Server` for one stack and its `BackendConfig` (`include/webserver/backend_config.h`) |
+| `schema/auth.fbs` | login and password payloads |
+| `tools/` | `embed_resources.mjs` (a directory of files into C++ arrays), `derive_key.mjs` (the build-time password key) |
+| `web/lib/` | TypeScript for the application's UI: `http.ts` (requests with the bearer token, `ApiError`), `session.ts`, `flatbuffers.ts`, `auth.ts` (login, logout, password) |
+| `webserver.cmake` | the CMake functions below |
+| `test/` | host tests (the top-level `CMakeLists.txt` builds them) |
 
-## Using it in a firmware
+## Using it
 
 ```cmake
-add_subdirectory(<path>/embedded-core)            # embedded_core::logging
-include(<path>/embedded-webserver/webserver.cmake)
-webserver_add(firmware ADAPTER netxduo)
-target_link_libraries(firmware embedded_core::logging)
+include(<embedded-webserver>/webserver.cmake)
+webserver_add(my_firmware BACKEND netxduo
+  API_PATHS my_app/api_paths.h API_PATHS_MACRO MY_APP_API_PATHS)
+webserver_add_auth(my_firmware)                         # optional
+webserver_add_flatbuffers(my_firmware SCHEMAS my.fbs)   # optional
+webserver_add_resources(my_firmware DIR <built UI> DEPENDS <its stamp>)
+target_link_libraries(my_firmware PRIVATE embedded_core::logging)
 ```
 
-The sources compile as part of `firmware`, with its flags and the network
-stack's headers and user configuration. `WEBSERVER_FLATBUFFERS_DIR` selects
-another FlatBuffers tree than `external/flatbuffers` (it must match `flatc`).
+The functions add sources to the target, so they compile with its flags and
+its stack configuration (`nx_user.h`, ...). Tools are paths, never searched
+in `PATH`: `FLATC_EXECUTABLE` (schemas, auth) and `NODE_EXECUTABLE` (auth,
+resources), as cache or environment variables.
 
-- `WebApplication` wires everything: `ResourceRegistry` (embedded files),
-  `ApiRouter` (exact path + method, 404/405, `Access::kSession` routes need a
-  session), `AuthApi`/`SessionManager`, `UartApi`/`UartService`, `SystemApi`,
-  `SettingsApi`/`SettingsStore`.
-- `HttpServer` sees only `HttpRequest`/`HttpResponse`. An adapter copies a
-  request into its own buffers (headers <= 2 KiB, body <= 512 B,
-  `kMaxRequest*Size`) and sends the response; the response body is built in
-  place in `HttpResponse::buffer()` (4 KiB) or points to flash.
-- No heap: FlatBuffers responses are built with `FlatBufferArena` over the
-  response buffer. FlatBuffers cannot report a failed allocation, so the
-  handlers bound their output size first (`kPortBytes` etc., checked by the
-  host tests); outgrowing the arena traps.
-- Every request body comes from the network: `DecodeRequest<T>()` runs the
-  `flatbuffers::Verifier` before anything is read; enums decoded by casting
-  are checked against the port's capabilities.
+Application code, the same on every backend:
 
-## API
+```cpp
+// my_app/api_paths.h: every API path once (webserver/api_paths.h)
+#define MY_APP_API_PATHS(X, ...)            \
+  WEBSERVER_AUTH_API_PATHS(X, __VA_ARGS__)  \
+  X(__VA_ARGS__, status, "/api/status")
 
-All payloads are FlatBuffers (`Content-Type: application/x-flatbuffers`);
-errors are a status code with a short `text/plain` reason.
+// my_app.cc
+webserver::auth::SessionManager sessions{webserver::auth::BuildCredentials(), platform};
+webserver::auth::AuthApi auth{sessions};
+const auto auth_routes = auth.Routes();
+const webserver::Route routes[] = {
+    auth_routes[0], auth_routes[1], auth_routes[2],
+    {webserver::HttpMethod::kGet, "/api/status", webserver::Access::kSession,
+     webserver::BindHandler<&StatusApi::Get>(status_api)},
+};
+webserver::HttpServer http{{.resources = webserver::WebResources(),
+                            .routes = routes,
+                            .authorizer = auth.authorizer()}};
+```
+
+Platform glue, the only code that names the stack (data, no callbacks):
+
+```cpp
+webserver::Server server{http, {.ip = &ip, .packet_pool = &http_pool,
+                                .stack = http_stack, .port = 80}};  // netxduo
+webserver::Server server{http, {.port = 8080}};                     // posix
+if (!server.Start()) { /* ServerError: path list, config, stack */ }
+```
+
+`Server::Start()` first checks that every route's path is in the path list
+(`ServerError::kUndeclaredPath`, logged), on every backend: the Zephyr
+backend defines its resources from that list at compile time, and the check
+keeps the list complete wherever the application runs first. Handlers run on
+the backend's server thread, one request at a time.
+
+### Requests and responses
+
+`HttpRequest` has the method, the path without the query, the media type,
+the `Authorization` value and the body (at most `kMaxRequestBodySize` = 512
+bytes; headers at most `kMaxRequestHeaderSize` = 2 KiB; the backends answer
+413/400 beyond). A handler fills `HttpResponse`: a text, an empty status, or
+a body in `response.buffer()` (4 KiB, FlatBuffers are built there with
+`ResponseBuilder`) or in static memory (embedded files).
+
+### Auth module
+
+Login with a build-time account (`WEBSERVER_ADMIN_USER`,
+`WEBSERVER_ADMIN_PASSWORD`, default admin/admin with a CMake warning,
+`WEBSERVER_PASSWORD_ITERATIONS`): only a PBKDF2-HMAC-SHA-256 key with a
+random per-build-directory salt goes into the image. Sessions are
+`Authorization: Bearer <32 hex digits>` tokens in RAM (4 at most, least
+recently used evicted, 15 min idle timeout); 5 failed logins in a row lock
+logins for 30 s. The password can be changed (`POST /api/auth/password`,
+8..64 bytes, new salt); `PasswordStore::save` lets the application keep it,
+`SessionManager::SetPasswordKey()` restores it at start. Plain HTTP sends
+the password in clear text: trusted networks only.
 
 | Method, path | Access | Request | Answer |
 |---|---|---|---|
 | `POST /api/auth/login` | public | `LoginRequest` | 200 `LoginResponse {token, idle_timeout_s}`, 401, 429 |
 | `POST /api/auth/logout` | session | - | 204 |
-| `POST /api/auth/password` | session | `ChangePasswordRequest {current_password, new_password}` | 204 (other sessions end); 403 wrong current password; 422 new one not 8..64 bytes; 429 locked out; 500 changed but not saved |
-| `GET /api/system/info` | session | - | 200 `SystemInfo` |
-| `GET /api/uart/ports` | session | - | 200 `UartPortList` (capabilities + settings of every port) |
-| `POST /api/uart/config` | session | `UartSettings` | 204; 404 unknown port; 422 unsupported or refused by the hardware |
-| `POST /api/bridge/config` | session | `BridgeSettings` (mode: TCP server, RFC 2217, TCP client, UDP; local/remote endpoint; flush rules) | 204; 404 unknown port; 422 no bridge on the port, local port < 1024 or used by another bridge, client without remote, values out of range |
-| `POST /api/settings/reset` | session | - | 204 saved settings deleted (defaults after the next start); 501 the platform saves nothing |
+| `POST /api/auth/password` | session | `ChangePasswordRequest` | 204 (other sessions end); 403 wrong current password; 422 invalid new one; 429 locked out; 500 changed but not saved |
 
-`/api/uart/config`, `/api/bridge/config` and `/api/auth/password` answer 500
-when the change was applied but saving it failed.
+### Embedded files
 
-`GET /api/uart/ports` also carries each port's Ethernet bridge settings and
-status (`bridge`, `bridge_status`; absent for ports without bridge). A
-platform offers a bridge by setting `UartPort::bridge_driver`
-(docs/bridge/README.md; the CM7 firmware's is `bridge::NetworkBridge`).
-`UartService` is used from the HTTP thread only, unless the platform passes
-a `UartServiceLock` (`WebApplicationConfig::uart_lock`): the CM7 firmware
-does, because RFC 2217 clients change line settings from the bridge thread.
-
-A session is `Authorization: Bearer <32 hex digits>` (16 bytes from the
-platform's random source). Sessions live in RAM (at most 4, least recently
-used one evicted, 15 min idle timeout); a reboot logs everyone out.
-After 5 failed logins in a row, logins are refused for 30 s.
-
-The login is configured at build time: `WEBSERVER_ADMIN_USER`,
-`WEBSERVER_ADMIN_PASSWORD` (default `admin`/`admin`, CMake warns),
-`WEBSERVER_PASSWORD_ITERATIONS` (4096). Only a PBKDF2-HMAC-SHA-256 key of the
-password with a random per-build-directory salt goes into the firmware. Plain
-HTTP sends the password in clear text: use the device on a trusted network.
-The password (not the user name) can be changed on the UI's Account page:
-`SessionManager` derives a new key with a fresh 16-byte salt and the same
-iterations, and keeps it in RAM or, with a settings storage, saves it.
-
-### Saved settings
-
-`SettingsStore` saves what the web UI changed as a `SavedSettings`
-FlatBuffer (`schema/settings.fbs`, at most `SettingsStore::kMaxSize` =
-1.5 KiB for 16 ports, host-tested): the settings of every port changed from
-the UI (`UartPort::saved_config`), the bridge settings of every port with a
-bridge, and the password key once it was changed. It saves after every
-successful `/api/uart/config`, `/api/bridge/config` and `/api/auth/password`,
-building the FlatBuffer in the response buffer (no extra RAM). Line settings
-an RFC 2217 client sets go through `UartService::ApplyTemporary()` and are
-not saved.
-
-The platform passes a `SettingsStorage {load, save, erase}`
-(`WebApplicationConfig::settings_storage`) and calls
-`web.settings().Restore(buffer)` once its ports and bridges take settings;
-settings a port refuses by then (other capabilities after an update) are
-skipped. Without a storage everything works, but only until a restart
-(`SystemInfo::settings_saved` tells the UI).
-
-| Platform | Storage |
-|---|---|
-| CM7 firmware | `storage::FlashLog` in flash bank 2, sectors 6 and 7 (`CM7/app/source/app/settings_storage.cc`, docs/storage/README.md); B1 held at reset deletes it |
-| PC | `webserver_host [port [settings-file]]`, in memory without a file |
-| Zephyr | none yet (docs/TODO.md) |
-
-### Multi-platform UART support
-
-A port is a `UartPort {id, name, description, capabilities, driver, config}`
-owned by the platform. `UartCapabilities` says what that port can do (baud
-range, data bits, stop bits, parity, flow control, oversampling, whether FIFO
-and TX/RX swap can be changed); `UartService` rejects everything else (422)
-before `driver.apply` runs, and the UI only offers what the port reports. So
-the same UI shows
-
-- on the STM32/ThreadX firmware: 8 U(S)ARTs (id = U(S)ART number), 7/8 data
-  bits, oversampling, FIFO and pin swap, flow control only where RTS/CTS
-  pins are defined in `uart/ports.h`, baud range from the kernel clock
-  (`CM7/app/source/app/web_uart_ports.cc`);
-- on Zephyr: the U(S)ARTs enabled in the devicetree, everything
-  `uart_configure()` can express, no FIFO/swap/oversampling
-  (`zephyr_app/src/uart_ports.cc`).
-
-## Web UI
-
-`web/` is a TypeScript single-page app without a framework: login, a side
-menu (drawer on phones) with an overview, one settings page per port, a
-device page and an account page (password, saved settings). The API code uses the classes `flatc --ts --gen-object-api`
-generates from `schema/*.fbs` and the FlatBuffers TypeScript runtime of the
-`external/flatbuffers` submodule (so it always matches `flatc`). Tailwind is
-compiled at build time and icons are inline SVG (Font Awesome Free), so the
-UI needs nothing from the internet. The whole UI is about 22 KB in flash.
-
-`web/scripts/build.mjs` (run by `webserver_add()`; diagram
-`docs/web_ui_build.puml`): flatc, `tsc` type check, esbuild bundle,
-Tailwind, content-hashed asset names (cached for a year; `index.html` is
-`no-cache`), gzip, and `web_resources.{h,cc}` with `WebResources()` and the
-`WEBSERVER_WEB_RESOURCES` X-macro list. Rebuilding the firmware rebuilds the
-UI when a source changes; no reconfigure needed.
-
-Requirements: `flatc`, `node` (>= 20) and `npm`, given by their paths:
-`FLATC_EXECUTABLE`, `NODE_EXECUTABLE`, `NPM_EXECUTABLE` (CMake cache
-variables, or environment variables of the same name; `PATH` is not
-searched). The first build runs `npm ci` in `web/` (network access once);
-the tools are build-time only and do not end up in the firmware.
+`webserver_add_resources(<target> DIR <dir>)` embeds every file under the
+directory (`tools/embed_resources.mjs`): served at its relative path,
+`/index.html` also at `/`, gzipped when smaller, `Cache-Control` by name
+(`*.html` no-cache, `assets/` immutable for content-hashed names, others one
+day). It generates `web_resources.h` with `WebResources()` and the
+`WEBSERVER_WEB_RESOURCES` X-macro. Building the UI is the application's
+(any bundler); its UI can import `web/lib/` (see that directory's files)
+and the TypeScript of `schema/auth.fbs` under the `@webserver-api` alias.
 
 ## Building and testing on the PC
 
 ```bash
 git submodule update --init --recursive
-cmake -S . -B build -G Ninja -DFLATC_EXECUTABLE=<flatc> -DNODE_EXECUTABLE=<node> -DNPM_EXECUTABLE=<npm>
-cmake --build build
-ctest --test-dir build --output-on-failure
-build/host/webserver_host 8080      # http://localhost:8080, admin/admin
+cmake -S . -B build -G Ninja -DFLATC_EXECUTABLE=<flatc> -DNODE_EXECUTABLE=<node>
+cmake --build build && ctest --test-dir build --output-on-failure
 ```
 
 embedded-core comes from `external/embedded-core`, or from a checkout next to
 this one (`../embedded-core`); `WEBSERVER_EMBEDDED_CORE_DIR` overrides both.
+`webserver_test` covers SHA-256/HMAC/PBKDF2 vectors, sessions, password
+change, header parsing, routing and embedded files, the path list check, the
+auth API with its password store, the stream parser fed in every split, and
+the posix backend end to end over a socket.
 
-- `webserver_test`: SHA-256/HMAC/PBKDF2 test vectors, sessions (timeout,
-  lockout, eviction, password change), header parsing, routing, every API
-  status code, saving and restoring settings, the port list and saved
-  settings size bounds, and that `WEBSERVER_API_PATHS` lists every route.
-- `webserver_ui_smoke_test`: the UI's TypeScript API code against the running
-  C++ server (login, ports, settings, password, saved settings across server
-  restarts, logout). Against any device:
-  `node web/scripts/smoke_test.mjs --url http://192.168.1.1 --out <build>/webserver_generated/web`.
+## Adding a backend
 
-## Porting to another platform
-
-1. Write an adapter that turns the stack's requests into `HttpRequest`
-   (method, path without query, media type, `Authorization` value, body) and
-   sends `HttpResponse` (status line from `StatusLine()`, `content_type`, the
-   headers of `http::FormatExtraHeaders()`, `body()`).
-   `http_headers.h` parses raw header blocks.
-2. Provide `Platform {now_ms, random}` (a cryptographically secure source),
-   a `SystemDescription` and a `UartPort` table with drivers; optionally a
-   `SettingsStorage` (then call `settings().Restore()` at start).
-3. `webserver_add(<target> ADAPTER <name>)` in CMake (add the adapter to
-   `webserver.cmake`), and the logger front end (`embedded_core::logging`)
-   with a sink.
-
-Servers that register paths up front (like Zephyr) can use the
-`WEBSERVER_WEB_RESOURCES` and `WEBSERVER_API_PATHS` X-macros.
-
-## Zephyr notes
-
-- `WEBSERVER_ZEPHYR_STATIC_RESOURCES` registers the files as Zephyr static
-  resources and `WEBSERVER_ZEPHYR_API_RESOURCES` one dynamic resource per
-  API path: Zephyr serves a dynamic resource to one client at a time (409 for
-  the others), so one catch-all resource would fail the browser's parallel
-  requests.
-- `CONFIG_HTTP_SERVER_CAPTURE_HEADERS` with `MAX_HEADER_LEN=64` (the default
-  32 drops the bearer token; a `static_assert` checks it). Zephyr's HTTP/1
-  code does not fill `client->content_type`, so Content-Type is captured too.
-- Build: `west build -b nucleo_h755zi_q/stm32h755xx/m7 zephyr_app`. On the PC
-  without root: `west build -b native_sim/native/64 zephyr_app`, run
-  `build/zephyr/zephyr.exe`, open http://localhost:8080 (host sockets, NSOS).
+A backend is `backends/<name>/include/webserver/backend_config.h`
+(`BackendConfig`, `detail::BackendState`, a forward declaration of
+`detail::BackendAccess`) and a source that defines `Server::Start()`,
+`Stop()`, `port()` and `detail::BackendAccess` (which reaches `http_` and
+`state_`). `Start()` begins with `CheckRoutes()`. A stack with its own HTTP
+server copies requests into `HttpRequest` (netxduo); a byte stream uses
+`detail::HttpConnection` and `detail::FormatResponseHead()` (posix). Add the
+name to `WEBSERVER_BACKENDS` and its sources to `webserver_add()`.

@@ -84,8 +84,8 @@ void AuthApi::ChangePassword(const HttpRequest& request,
     }
   }
   logging::Info("auth", "password changed");
-  if (settings_ != nullptr && settings_->available() &&
-      !settings_->Save(response.buffer())) {
+  if (store_.save != nullptr &&
+      !store_.save(store_.context, sessions_.credentials(), response.buffer())) {
     response.SetText(HttpStatus::kInternalError,
                      "Password changed, but saving it failed: the old one "
                      "returns after a restart");
@@ -96,6 +96,24 @@ void AuthApi::ChangePassword(const HttpRequest& request,
 
 bool AuthApi::Authorize(const HttpRequest& request) noexcept {
   return sessions_.Validate(BearerToken(request.authorization));
+}
+
+std::array<Route, 3> AuthApi::Routes() noexcept {
+  return {{
+      {HttpMethod::kPost, "/api/auth/login", Access::kPublic,
+       BindHandler<&AuthApi::Login>(*this)},
+      {HttpMethod::kPost, "/api/auth/logout", Access::kSession,
+       BindHandler<&AuthApi::Logout>(*this)},
+      {HttpMethod::kPost, "/api/auth/password", Access::kSession,
+       BindHandler<&AuthApi::ChangePassword>(*this)},
+  }};
+}
+
+ApiRouter::Authorizer AuthApi::authorizer() noexcept {
+  return {[](void* context, const HttpRequest& request) noexcept {
+            return static_cast<AuthApi*>(context)->Authorize(request);
+          },
+          this};
 }
 
 }  // namespace webserver::auth

@@ -1,6 +1,8 @@
 # embedded-webserver: platform-independent library (design)
 
-Status: **agreed**, being implemented (section 6). Describes how the library is split
+Status: **agreed**; steps 1-3 of section 6 done (core, auth, flatbuffers,
+resources, stream parser, netxduo and posix backends; the application moved
+out), steps 4 (Zephyr) and 5 (lwIP) open. Describes how the library is split
 from the application that grew inside it (the STM32 UART/bridge web UI of
 `stm32_webserver`) and how the network stack is hidden behind one interface.
 
@@ -56,7 +58,7 @@ the ST HAL/LL today either: it has no hardware access at all.
 | auth (optional) | `SessionManager`, crypto, `AuthApi` (login, logout, password), `auth.fbs`, build-time credentials | `webserver_add_auth(<target>)` |
 | flatbuffers (optional) | `FlatBufferArena`, request/response helpers, schema code generation | `webserver_add_flatbuffers(<target> SCHEMAS ...)` |
 | resources | embeds a directory of built files (`WebResources()`, X-macro list for Zephyr) | `webserver_add_resources(<target> DIR <dist>)` |
-| web client (optional) | TypeScript sources the application's UI imports: HTTP client with bearer token, session handling, FlatBuffers codec helper, login view | `web/lib/` (no build of its own) |
+| web client (optional) | TypeScript sources the application's UI imports: HTTP client with bearer token, session handling, FlatBuffers helpers, the auth API calls (the views stay the application's) | `web/lib/` (no build of its own) |
 
 The application owns its routes, handlers, schemas, persisted settings and
 the UI build (npm, bundler, CSS). The library embeds the result.
@@ -162,7 +164,7 @@ Unchanged in spirit, collected in `webserver::Platform`:
 
 - `now_ms` (session timeouts, login lockout),
 - `random` (session tokens, password salt),
-- for auth: `PasswordStore{load, save}` to keep a changed password; the
+- for auth: `PasswordStore{save}` to keep a changed password; the
   application decides where (on the CM7: inside its own settings record in
   the flash log, as today).
 

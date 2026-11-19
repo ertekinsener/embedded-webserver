@@ -1,29 +1,39 @@
-# Platform-independent web server (README.md):
+# embedded-webserver (README.md): a web server for embedded systems on
+# several network stacks, the stack chosen here and hidden from the
+# application.
 #
-#   include(<path>/embedded-webserver.cmake)
-#   webserver_add(<target> ADAPTER netxduo|zephyr|posix)
+#   include(<path>/webserver.cmake)
 #
-# Adds the core, the adapter for the network stack and the generated code to
-# <target>: FlatBuffers headers (flatc), the web UI as byte arrays (Node.js,
-# web/scripts/build.mjs) and the login credentials. They compile with the
-# target's flags and definitions (e.g. the NetX Duo user configuration). The
-# target must also link the logger front end, embedded_core::logging
-# (embedded-core).
+#   webserver_add(<target>
+#     BACKEND netxduo|posix
+#     API_PATHS <header>              # the application's API path list,
+#     API_PATHS_MACRO <macro>)        # see include/webserver/api_paths.h
+#   webserver_add_flatbuffers(<target> [SCHEMAS <file.fbs>...])
+#   webserver_add_auth(<target>)      # login, sessions, password change
+#   webserver_add_resources(<target> DIR <dir> [DEPENDS <file>...])
 #
-# Needs flatc, node and npm, given as paths (cache variables, or the
-# environment variable of the same name): FLATC_EXECUTABLE, NODE_EXECUTABLE,
-# NPM_EXECUTABLE. PATH is not searched. The first build runs `npm ci` in web/
-# (needs network access once, for the web UI's build tools).
+# Every function adds sources to <target>: they compile with its flags and
+# definitions (e.g. the NetX Duo user configuration). <target> must also
+# link the logger front end, embedded_core::logging (embedded-core).
 #
-# WEBSERVER_FLATBUFFERS_DIR: FlatBuffers source tree (C++ headers and the
-# TypeScript runtime), by default the external/flatbuffers submodule.
+# Tools are paths (cache variables, or environment variables of the same
+# name); PATH is not searched:
+#   FLATC_EXECUTABLE  flatc, for webserver_add_flatbuffers() and _auth()
+#   NODE_EXECUTABLE   node, for webserver_add_auth() and _resources()
 #
-# Login (cache variables): WEBSERVER_ADMIN_USER, WEBSERVER_ADMIN_PASSWORD
-# (stored in the firmware only as a PBKDF2-HMAC-SHA-256 key),
-# WEBSERVER_PASSWORD_ITERATIONS, WEBSERVER_PASSWORD_SALT (random, generated
-# once per build directory).
+# WEBSERVER_FLATBUFFERS_DIR: FlatBuffers source tree (C++ headers; the
+# TypeScript runtime for the application's UI), by default the
+# external/flatbuffers submodule.
+#
+# Login (cache variables, webserver_add_auth()): WEBSERVER_ADMIN_USER,
+# WEBSERVER_ADMIN_PASSWORD (stored in the firmware only as a
+# PBKDF2-HMAC-SHA-256 key), WEBSERVER_PASSWORD_ITERATIONS,
+# WEBSERVER_PASSWORD_SALT (random, generated once per build directory).
+
+include_guard(GLOBAL)
 
 set(WEBSERVER_DIR "${CMAKE_CURRENT_LIST_DIR}")
+set(WEBSERVER_BACKENDS netxduo posix)
 
 # A tool of the build, by its path: <variable> <what it is>.
 function(_webserver_require_tool variable description)
@@ -35,6 +45,7 @@ function(_webserver_require_tool variable description)
       "(now '${${variable}}')")
   endif()
 endfunction()
+
 set(WEBSERVER_FLATBUFFERS_DIR "${WEBSERVER_DIR}/external/flatbuffers"
     CACHE PATH "FlatBuffers source tree used by the web server")
 
@@ -49,52 +60,102 @@ if(NOT WEBSERVER_PASSWORD_SALT)
       "PBKDF2 salt of the web UI password (32 hex digits)" FORCE)
 endif()
 
-set(webserver_core_sources
-    "${WEBSERVER_DIR}/source/api_router.cc"
-    "${WEBSERVER_DIR}/source/auth/auth_api.cc"
-    "${WEBSERVER_DIR}/source/auth/session_manager.cc"
-    "${WEBSERVER_DIR}/source/auth/sha256.cc"
-    "${WEBSERVER_DIR}/source/http_server.cc"
-    "${WEBSERVER_DIR}/source/http_types.cc"
-    "${WEBSERVER_DIR}/source/resource_registry.cc"
-    "${WEBSERVER_DIR}/source/settings/settings_api.cc"
-    "${WEBSERVER_DIR}/source/settings/settings_store.cc"
-    "${WEBSERVER_DIR}/source/system/system_api.cc"
-    "${WEBSERVER_DIR}/source/uart/uart_api.cc"
-    "${WEBSERVER_DIR}/source/uart/uart_codec.cc"
-    "${WEBSERVER_DIR}/source/uart/uart_service.cc"
-    "${WEBSERVER_DIR}/source/web_application.cc")
+# Generated files of <target>, one directory per target so that several
+# targets of one directory do not generate the same outputs.
+function(_webserver_generated_dir target out_dir)
+  set(${out_dir} "${CMAKE_CURRENT_BINARY_DIR}/${target}_webserver" PARENT_SCOPE)
+endfunction()
 
-file(GLOB webserver_schemas CONFIGURE_DEPENDS "${WEBSERVER_DIR}/schema/*.fbs")
+function(webserver_add target)
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "BACKEND;API_PATHS;API_PATHS_MACRO" "")
+  set(context "webserver_add(${target})")
+  if(arg_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR "${context}: unexpected arguments: ${arg_UNPARSED_ARGUMENTS}")
+  endif()
+  if(NOT arg_BACKEND IN_LIST WEBSERVER_BACKENDS)
+    message(FATAL_ERROR "${context}: BACKEND must be one of ${WEBSERVER_BACKENDS}, "
+      "not '${arg_BACKEND}'")
+  endif()
+  if(NOT arg_API_PATHS OR NOT arg_API_PATHS_MACRO)
+    message(FATAL_ERROR "${context}: API_PATHS <header> and API_PATHS_MACRO <macro> "
+      "are required (include/webserver/api_paths.h)")
+  endif()
 
-# C++ headers for the schemas, at build time.
-function(_webserver_generate_flatbuffers out_dir out_headers)
+  set(backend_dir "${WEBSERVER_DIR}/backends/${arg_BACKEND}")
+  set(sources
+      "${WEBSERVER_DIR}/source/api_paths.cc"
+      "${WEBSERVER_DIR}/source/api_router.cc"
+      "${WEBSERVER_DIR}/source/http_server.cc"
+      "${WEBSERVER_DIR}/source/http_types.cc"
+      "${WEBSERVER_DIR}/source/resource_registry.cc"
+      "${WEBSERVER_DIR}/source/server.cc")
+  if(arg_BACKEND STREQUAL "netxduo")
+    list(APPEND sources "${backend_dir}/netxduo_server.cc")
+  elseif(arg_BACKEND STREQUAL "posix")
+    list(APPEND sources "${backend_dir}/posix_server.cc"
+                        "${WEBSERVER_DIR}/source/detail/http_connection.cc")
+    find_package(Threads REQUIRED)
+    target_link_libraries(${target} PRIVATE Threads::Threads)
+  endif()
+
+  target_sources(${target} PRIVATE ${sources})
+  # PUBLIC, so a library built with webserver_add() passes them on.
+  target_include_directories(${target} PUBLIC
+    "${WEBSERVER_DIR}/include" "${backend_dir}/include")
+  target_compile_features(${target} PUBLIC cxx_std_23)
+  # Only source/api_paths.cc uses them.
+  target_compile_definitions(${target} PRIVATE
+    "WEBSERVER_API_PATHS_HEADER=\"${arg_API_PATHS}\""
+    "WEBSERVER_API_PATHS_MACRO=${arg_API_PATHS_MACRO}")
+endfunction()
+
+# The FlatBuffers headers, and C++ headers for <file.fbs>... at build time
+# (<name>_generated.h). Schemas may include each other and the library's
+# schema/ (auth.fbs).
+function(webserver_add_flatbuffers target)
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "" "SCHEMAS")
+  _webserver_generated_dir(${target} out_dir)
+  target_include_directories(${target} PUBLIC
+    "${WEBSERVER_FLATBUFFERS_DIR}/include" "${out_dir}")
+  if(NOT arg_SCHEMAS)
+    return()
+  endif()
   _webserver_require_tool(FLATC_EXECUTABLE "flatc (FlatBuffers compiler)")
+  set(include_dirs "${WEBSERVER_DIR}/schema")
+  foreach(schema IN LISTS arg_SCHEMAS)
+    get_filename_component(schema_dir "${schema}" DIRECTORY)
+    list(APPEND include_dirs "${schema_dir}")
+  endforeach()
+  list(REMOVE_DUPLICATES include_dirs)
+  set(include_args)
+  foreach(dir IN LISTS include_dirs)
+    list(APPEND include_args -I "${dir}")
+  endforeach()
   set(headers)
-  foreach(schema IN LISTS webserver_schemas)
+  foreach(schema IN LISTS arg_SCHEMAS)
     get_filename_component(name "${schema}" NAME_WE)
     set(header "${out_dir}/${name}_generated.h")
     add_custom_command(
       OUTPUT "${header}"
-      COMMAND "${FLATC_EXECUTABLE}" --cpp --scoped-enums -o "${out_dir}"
-              "${schema}"
-      # Schemas include each other (settings.fbs uses uart.fbs).
-      DEPENDS ${webserver_schemas}
+      COMMAND "${FLATC_EXECUTABLE}" --cpp --scoped-enums ${include_args}
+              -o "${out_dir}" "${schema}"
+      DEPENDS ${arg_SCHEMAS}
       COMMENT "flatc ${name}.fbs"
       VERBATIM)
     list(APPEND headers "${header}")
   endforeach()
-  set(${out_headers} "${headers}" PARENT_SCOPE)
+  target_sources(${target} PRIVATE ${headers})
 endfunction()
 
-# The PBKDF2 key of the password, at configure time.
-function(_webserver_generate_credentials out_dir out_source)
+# Login, bearer-token sessions and password change (webserver/auth/): the
+# sources, auth.fbs and the build-time credentials (BuildCredentials()).
+function(webserver_add_auth target)
   _webserver_require_tool(NODE_EXECUTABLE "node (Node.js)")
   if(NOT WEBSERVER_PASSWORD_SALT MATCHES "^[0-9a-f]+$")
     message(FATAL_ERROR "WEBSERVER_PASSWORD_SALT must be hex digits")
   endif()
   execute_process(
-    COMMAND "${NODE_EXECUTABLE}" "${WEBSERVER_DIR}/web/scripts/derive_key.mjs"
+    COMMAND "${NODE_EXECUTABLE}" "${WEBSERVER_DIR}/tools/derive_key.mjs"
             "${WEBSERVER_ADMIN_PASSWORD}" "${WEBSERVER_PASSWORD_SALT}"
             "${WEBSERVER_PASSWORD_ITERATIONS}"
     OUTPUT_VARIABLE key_hex
@@ -106,81 +167,42 @@ function(_webserver_generate_credentials out_dir out_source)
     message(WARNING "The web UI uses the default login admin/admin; set "
                     "WEBSERVER_ADMIN_PASSWORD for a real device.")
   endif()
-  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," WEBSERVER_KEY_BYTES
-                       "${key_hex}")
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," WEBSERVER_KEY_BYTES "${key_hex}")
   string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," WEBSERVER_SALT_BYTES
                        "${WEBSERVER_PASSWORD_SALT}")
+  _webserver_generated_dir(${target} out_dir)
   configure_file("${WEBSERVER_DIR}/cmake/build_credentials.cc.in"
                  "${out_dir}/build_credentials.cc" @ONLY)
-  set(${out_source} "${out_dir}/build_credentials.cc" PARENT_SCOPE)
+
+  webserver_add_flatbuffers(${target} SCHEMAS "${WEBSERVER_DIR}/schema/auth.fbs")
+  target_sources(${target} PRIVATE
+    "${WEBSERVER_DIR}/source/auth/auth_api.cc"
+    "${WEBSERVER_DIR}/source/auth/session_manager.cc"
+    "${WEBSERVER_DIR}/source/auth/sha256.cc"
+    "${out_dir}/build_credentials.cc")
 endfunction()
 
-# The web UI as C++ byte arrays, at build time.
-function(_webserver_build_web_ui out_dir out_sources)
+# The files under <dir> (a built web UI) as C++ byte arrays: WebResources()
+# and WEBSERVER_WEB_RESOURCES in "web_resources.h". DEPENDS: the files or
+# stamp the build of <dir> produces, so the embedding reruns after it.
+function(webserver_add_resources target)
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "DIR" "DEPENDS")
+  if(NOT arg_DIR)
+    message(FATAL_ERROR "webserver_add_resources(${target}): DIR is required")
+  endif()
   _webserver_require_tool(NODE_EXECUTABLE "node (Node.js)")
-  _webserver_require_tool(NPM_EXECUTABLE "npm")
-  _webserver_require_tool(FLATC_EXECUTABLE "flatc (FlatBuffers compiler)")
-  set(web_dir "${WEBSERVER_DIR}/web")
-  # Stamp in the build directory: several build directories share
-  # web/node_modules, and each reinstalls only when the lock file changes.
-  set(npm_stamp "${out_dir}/npm_ci.stamp")
-  # Make generators do not create the output directory of a command.
-  file(MAKE_DIRECTORY "${out_dir}")
-  add_custom_command(
-    OUTPUT "${npm_stamp}"
-    COMMAND "${NPM_EXECUTABLE}" ci --no-audit --no-fund
-    COMMAND "${CMAKE_COMMAND}" -E touch "${npm_stamp}"
-    DEPENDS "${web_dir}/package.json" "${web_dir}/package-lock.json"
-    WORKING_DIRECTORY "${web_dir}"
-    COMMENT "npm ci (web UI build tools)"
-    VERBATIM)
-
-  file(GLOB_RECURSE web_sources CONFIGURE_DEPENDS "${web_dir}/src/*")
+  _webserver_generated_dir(${target} out_dir)
   set(outputs "${out_dir}/web_resources.cc" "${out_dir}/web_resources.h")
   add_custom_command(
     OUTPUT ${outputs}
-    COMMAND "${NODE_EXECUTABLE}" "${web_dir}/scripts/build.mjs" --out
-            "${out_dir}" --flatc "${FLATC_EXECUTABLE}" --flatbuffers-ts
-            "${WEBSERVER_FLATBUFFERS_DIR}/ts"
+    COMMAND "${NODE_EXECUTABLE}" "${WEBSERVER_DIR}/tools/embed_resources.mjs"
+            --in "${arg_DIR}" --out "${out_dir}"
     # The script leaves unchanged outputs alone; touch them so this rule
     # does not run again.
     COMMAND "${CMAKE_COMMAND}" -E touch_nocreate ${outputs}
-    DEPENDS ${web_sources} ${webserver_schemas} "${web_dir}/index.html"
-            "${web_dir}/favicon.svg" "${web_dir}/tsconfig.json"
-            "${web_dir}/scripts/build.mjs" "${npm_stamp}"
-    WORKING_DIRECTORY "${web_dir}"
-    COMMENT "Building the web UI"
+    DEPENDS ${arg_DEPENDS} "${WEBSERVER_DIR}/tools/embed_resources.mjs"
+    COMMENT "Embedding ${arg_DIR}"
     VERBATIM)
-  set(${out_sources} "${outputs}" PARENT_SCOPE)
-endfunction()
-
-function(webserver_add target)
-  cmake_parse_arguments(ARG "" "ADAPTER" "" ${ARGN})
-  set(adapter_dir "${WEBSERVER_DIR}/adapters/${ARG_ADAPTER}")
-  if(ARG_ADAPTER STREQUAL "netxduo")
-    set(adapter_sources "${adapter_dir}/netx_duo_adapter.cc")
-  elseif(ARG_ADAPTER STREQUAL "zephyr")
-    set(adapter_sources "${adapter_dir}/zephyr_adapter.cc")
-  elseif(ARG_ADAPTER STREQUAL "posix")
-    set(adapter_sources "${adapter_dir}/posix_http_listener.cc")
-  else()
-    message(FATAL_ERROR "webserver_add: ADAPTER must be netxduo, zephyr or "
-                        "posix, not '${ARG_ADAPTER}'")
-  endif()
-
-  set(gen_dir "${CMAKE_CURRENT_BINARY_DIR}/webserver_generated")
-  _webserver_generate_flatbuffers("${gen_dir}" flatbuffer_headers)
-  _webserver_generate_credentials("${gen_dir}" credentials_source)
-  _webserver_build_web_ui("${gen_dir}/web" web_sources)
-
-  target_sources(
-    "${target}"
-    PRIVATE ${webserver_core_sources} ${adapter_sources}
-            ${flatbuffer_headers} "${credentials_source}" ${web_sources})
-  # PUBLIC, so a library built with webserver_add() passes them on.
-  target_include_directories(
-    "${target}"
-    PUBLIC "${WEBSERVER_DIR}/include" "${adapter_dir}" "${gen_dir}"
-            "${gen_dir}/web"
-            "${WEBSERVER_FLATBUFFERS_DIR}/include")
+  target_sources(${target} PRIVATE ${outputs})
+  target_include_directories(${target} PUBLIC "${out_dir}")
 endfunction()

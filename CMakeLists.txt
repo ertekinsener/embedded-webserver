@@ -1,9 +1,10 @@
-# embedded-webserver as the top-level project: the web server on a PC
-# (host/), with its host tests. Firmware and other applications do not add
-# this directory; they include webserver.cmake and call webserver_add().
+# embedded-webserver as the top-level project: the host tests (test/), on
+# the posix backend. Applications do not add this directory; they include
+# webserver.cmake and call webserver_add() and friends.
 #
 #   git submodule update --init --recursive
-#   cmake -S . -B build && cmake --build build
+#   cmake -S . -B build -DFLATC_EXECUTABLE=<flatc> -DNODE_EXECUTABLE=<node>
+#   cmake --build build
 #   ctest --test-dir build --output-on-failure
 cmake_minimum_required(VERSION 3.22)
 project(embedded_webserver LANGUAGES CXX)
@@ -22,4 +23,4 @@ set(WEBSERVER_EMBEDDED_CORE_DIR "${default_core_dir}"
 add_subdirectory("${WEBSERVER_EMBEDDED_CORE_DIR}" embedded-core)
 
 enable_testing()
-add_subdirectory(host)
+add_subdirectory(test)
